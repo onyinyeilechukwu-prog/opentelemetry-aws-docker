@@ -50,7 +50,8 @@ RUN mkdir -p build && cd build \
 
 FROM base AS release
 
-RUN apk add --no-cache grpc-cpp libprotobuf libcurl
+RUN apk upgrade --no-cache \
+  && apk add --no-cache grpc-cpp libprotobuf libcurl
 
 COPY --from=builder /usr/local/lib/libopentelemetry_proto.so /usr/local/lib/
 COPY --from=builder /usr/local/bin/currency /usr/local/bin/currency
