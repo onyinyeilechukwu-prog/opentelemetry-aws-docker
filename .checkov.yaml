@@ -1,0 +1,26 @@
+framework:
+  - terraform
+compact: true
+quiet: true
+skip-check:
+  - CKV_AWS_23    # descriptions on security groups and rules
+  - CKV_AWS_260   # port 80 open to the internet: needed for the HTTP to HTTPS redirect
+  - CKV_AWS_135   # EBS optimisation: already on by default for m7i
+  - CKV_AWS_126   # EC2 detailed monitoring: extra cost
+  - CKV_AWS_150   # load balancer deletion protection: would block terraform destroy
+  - CKV_AWS_91    # load balancer access logs: extra cost and bucket
+  - CKV2_AWS_28   # WAF on the load balancer: extra cost
+  - CKV_AWS_261   # target group health check: AWS defaults are used
+  - CKV2_AWS_11   # VPC flow logs: extra cost
+  - CKV_AWS_18    # S3 access logs: Ansible bucket only holds temporary files
+  - CKV_AWS_21    # S3 versioning: the Ansible SSM plugin advises against it
+  - CKV_AWS_144   # S3 cross-region replication: temporary files
+  - CKV_AWS_145   # S3 KMS encryption: default S3 encryption is used
+  - CKV2_AWS_61   # S3 lifecycle rules: files are deleted after each run
+  - CKV2_AWS_62   # S3 event notifications: not needed
+  - CKV_AWS_136   # ECR KMS encryption: default AES-256 encryption is used
+  - CKV_AWS_51    # ECR immutable tags: left mutable by choice
+  - CKV_AWS_163   # ECR scan on push: images are scanned with Trivy in the pipeline
+  - CKV_AWS_274   # AdministratorAccess on otel-terraform-ci: Terraform creates every resource type
+  - CKV2_AWS_38   # DNSSEC on the hosted zone: not needed for this project
+  - CKV2_AWS_39   # DNS query logging: extra cost

@@ -1,0 +1,267 @@
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: deploy builds and deploys everything; destroy removes the infrastructure
+        type: choice
+        options: [deploy, destroy]
+        default: deploy
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  COMPOSE_FILES: --env-file .env --env-file .env.override -f compose.yaml -f compose.observability.yaml -f compose.extras.yaml
+  SITE_URL: https://onyinyeilechukwu.com/
+  LAST_GOOD_PARAM: /otel-demo/last-good-tag
+
+jobs:
+  prepare:
+    if: inputs.action != 'destroy'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      last: ${{ steps.plan.outputs.last }}
+      build: ${{ steps.plan.outputs.build }}
+      retag: ${{ steps.plan.outputs.retag }}
+      infra: ${{ steps.plan.outputs.infra }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.IMAGE_PUSH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Decide what to build, re-tag and apply
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          tag="${GITHUB_SHA::12}"
+          last=$(aws ssm get-parameter --name "$LAST_GOOD_PARAM" --query Parameter.Value --output text 2>/dev/null || true)
+          all=$(docker compose $COMPOSE_FILES config --format json \
+            | jq -r '.services | to_entries[] | select(.value.build) | "\(.key) \(.value.build.dockerfile)"')
+
+          if [ -z "$last" ] || ! git cat-file -e "${last}^{commit}" 2>/dev/null; then
+            last=""
+            changed="ALL"
+          else
+            changed=$(git diff --name-only "$last" HEAD)
+          fi
+
+          build=$(echo "$all" | while read -r svc dockerfile; do
+            dir=$(echo "$dockerfile" | cut -d/ -f2,3)
+            if [ "$changed" = "ALL" ] || echo "$changed" | grep -q "^$dir/"; then echo "$svc"; fi
+          done | jq -R . | jq -sc .)
+          retag=$(echo "$all" | awk '{print $1}' | jq -R . | jq -sc --argjson b "$build" '. - $b')
+
+          infra=false
+          if [ "$EVENT" = "workflow_dispatch" ] || [ "$changed" = "ALL" ] || echo "$changed" | grep -q "^aws/terraform/"; then
+            infra=true
+          fi
+
+          {
+            echo "tag=$tag"
+            echo "last=$last"
+            echo "build=$build"
+            echo "retag=$retag"
+            echo "infra=$infra"
+          } >> "$GITHUB_OUTPUT"
+          echo "Tag: $tag | last good: ${last:-none} | build: $build | re-tag: $retag | infra: $infra"
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.build != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: true
+      matrix:
+        service: ${{ fromJSON(needs.prepare.outputs.build) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.IMAGE_PUSH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
+        id: ecr
+      - name: Build
+        env:
+          IMAGE_NAME: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+          DEMO_VERSION: ${{ needs.prepare.outputs.tag }}
+          SERVICE: ${{ matrix.service }}
+        run: docker compose $COMPOSE_FILES build "$SERVICE"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}:${{ needs.prepare.outputs.tag }}-${{ matrix.service }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: Push
+        env:
+          IMAGE_NAME: ${{ steps.ecr.outputs.registry }}/${{ vars.ECR_REPOSITORY }}
+          DEMO_VERSION: ${{ needs.prepare.outputs.tag }}
+          SERVICE: ${{ matrix.service }}
+        run: docker compose $COMPOSE_FILES push "$SERVICE"
+
+  retag:
+    needs: prepare
+    if: needs.prepare.outputs.retag != '[]' && needs.prepare.outputs.last != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.IMAGE_PUSH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Give unchanged images the new tag
+        env:
+          REPO: ${{ vars.ECR_REPOSITORY }}
+          LAST: ${{ needs.prepare.outputs.last }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SERVICES: ${{ needs.prepare.outputs.retag }}
+        run: |
+          for svc in $(echo "$SERVICES" | jq -r '.[]'); do
+            image=$(aws ecr batch-get-image --repository-name "$REPO" --image-ids imageTag="$LAST-$svc" \
+              --query 'images[0].[imageManifest,imageManifestMediaType]' --output json)
+            manifest=$(echo "$image" | jq -r '.[0]')
+            media=$(echo "$image" | jq -r '.[1]')
+            if ! out=$(aws ecr put-image --repository-name "$REPO" --image-tag "$TAG-$svc" \
+                --image-manifest "$manifest" --image-manifest-media-type "$media" 2>&1); then
+              echo "$out" | grep -q ImageAlreadyExistsException || { echo "$out"; exit 1; }
+            fi
+            echo "Re-tagged $svc"
+          done
+
+  infra:
+    needs: prepare
+    if: needs.prepare.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    environment: infra
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: aws/terraform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.1
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.TF_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Init
+        run: terraform init -input=false
+      - name: Apply
+        env:
+          TF_VAR_admin_cidr: ${{ secrets.ADMIN_CIDR }}
+        run: terraform apply -input=false -auto-approve -lock-timeout=5m
+
+  deploy:
+    needs: [prepare, build, retag, infra]
+    if: >-
+      always() && needs.prepare.result == 'success' &&
+      contains(fromJSON('["success","skipped"]'), needs.build.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.retag.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.infra.result)
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      LAST: ${{ needs.prepare.outputs.last }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install Ansible and the Session Manager plugin
+        run: |
+          pip install "ansible==9.*" boto3
+          curl -fsSL -o /tmp/ssm.deb https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb
+          sudo dpkg -i /tmp/ssm.deb
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 3600
+      - name: Find the ECR address
+        id: ecr
+        run: |
+          account=$(aws sts get-caller-identity --query Account --output text)
+          echo "image=$account.dkr.ecr.$AWS_REGION.amazonaws.com/${{ vars.ECR_REPOSITORY }}" >> "$GITHUB_OUTPUT"
+      - name: Wait for the server to reach Session Manager
+        run: |
+          for i in $(seq 1 30); do
+            hosts=$(ansible-inventory -i aws/ansible/inventory.aws_ec2.yml --list | jq '._meta.hostvars | length')
+            [ "$hosts" -gt 0 ] && exit 0
+            echo "No running server yet ($i/30)"; sleep 20
+          done
+          echo "No running server tagged Project=otel-demo. Run this workflow manually with action: deploy."; exit 1
+      - name: Deploy
+        working-directory: aws/ansible
+        env:
+          IMAGE: ${{ steps.ecr.outputs.image }}
+        run: ansible-playbook -i inventory.aws_ec2.yml playbook.yml -e "image_name=$IMAGE demo_version=$TAG"
+      - name: Verify
+        run: curl -fsS -o /dev/null --retry 30 --retry-delay 10 --retry-all-errors "$SITE_URL"
+      - name: Record this version as the last good one
+        run: aws ssm put-parameter --name "$LAST_GOOD_PARAM" --type String --value "$TAG" --overwrite
+      - name: Roll back to the last good version
+        if: failure() && env.LAST != ''
+        working-directory: aws/ansible
+        env:
+          IMAGE: ${{ steps.ecr.outputs.image }}
+        run: |
+          ansible-playbook -i inventory.aws_ec2.yml playbook.yml -e "image_name=$IMAGE demo_version=$LAST"
+          curl -fsS -o /dev/null --retry 30 --retry-delay 10 --retry-all-errors "$SITE_URL"
+
+  destroy:
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+    runs-on: ubuntu-latest
+    environment: infra
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: aws/terraform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.1
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.TF_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Init
+        run: terraform init -input=false
+      - name: Destroy
+        env:
+          TF_VAR_admin_cidr: ${{ secrets.ADMIN_CIDR }}
+        run: terraform destroy -input=false -auto-approve -lock-timeout=5m
