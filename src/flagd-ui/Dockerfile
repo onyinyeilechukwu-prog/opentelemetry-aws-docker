@@ -86,6 +86,7 @@ RUN mix release
 FROM docker.io/debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS final
 
 RUN apt-get update \
+  && apt-get upgrade -y \
   && apt-get install -y --no-install-recommends libstdc++6 openssl locales ca-certificates \
   && rm -rf /var/lib/apt/lists/*
 
