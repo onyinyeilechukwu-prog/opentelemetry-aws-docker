@@ -1,0 +1,7 @@
+# opensearch: kafka-clients ships inside OpenSearch; this project never uses Kafka with OpenSearch (logs arrive from the Collector over HTTP)
+CVE-2026-111108
+CVE-2026-111115
+
+# email: old json and net-imap copies built into the Ruby base image; the app loads json 3.2.0 and net-imap 0.6.8 from Gemfile.lock with bundle exec
+CVE-2026-33210
+CVE-2026-42257
