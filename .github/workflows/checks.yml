@@ -1,0 +1,180 @@
+name: checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  COMPOSE_FILES: --env-file .env --env-file .env.override -f compose.yaml -f compose.observability.yaml -f compose.extras.yaml
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  sonarqube:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  terraform:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: [aws/bootstrap, aws/terraform]
+    defaults:
+      run:
+        working-directory: ${{ matrix.folder }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.1
+          terraform_wrapper: false
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: v0.66.0
+      - name: Format
+        run: terraform fmt -check -recursive
+      - name: Lint
+        run: tflint --format compact
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ vars.TF_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Init
+        run: terraform init -input=false
+      - name: Validate
+        run: terraform validate
+      - name: Plan
+        env:
+          TF_VAR_admin_cidr: ${{ secrets.ADMIN_CIDR }}
+        run: terraform plan -input=false -no-color -lock-timeout=5m > plan.txt
+      - name: Comment the plan on the pull request
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          FOLDER: ${{ matrix.folder }}
+        run: |
+          {
+            echo "### Terraform plan: \`$FOLDER\`"
+            echo '<details><summary>Show plan</summary>'
+            echo
+            echo '```'
+            tail -c 60000 plan.txt 2>/dev/null || echo "No plan was produced. See the job log."
+            echo '```'
+            echo '</details>'
+          } > comment.md
+          gh pr comment "$PR" --body-file comment.md
+
+  checkov:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Scan Terraform
+        run: |
+          pip install checkov==3.4.16
+          checkov -d aws --config-file .checkov.yaml
+
+  ansible-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Lint the playbook and inventory
+        run: |
+          pip install "ansible==9.*" ansible-lint==26.11.1
+          ansible-lint aws/ansible
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.find.outputs.services }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Find services whose folder changed
+        id: find
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE" "$HEAD")
+          services=$(docker compose $COMPOSE_FILES config --format json \
+            | jq -r '.services | to_entries[] | select(.value.build) | "\(.key) \(.value.build.dockerfile)"' \
+            | while read -r svc dockerfile; do
+                dir=$(echo "$dockerfile" | cut -d/ -f2,3)
+                if echo "$changed" | grep -q "^$dir/"; then echo "$svc"; fi
+              done | jq -R . | jq -sc .)
+          echo "services=$services" >> "$GITHUB_OUTPUT"
+          echo "Changed services: $services"
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    env:
+      IMAGE_NAME: otel-demo-check
+      DEMO_VERSION: pr
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Find the Dockerfile
+        id: df
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          dockerfile=$(docker compose $COMPOSE_FILES config --format json | jq -r --arg s "$SERVICE" '.services[$s].build.dockerfile')
+          echo "path=$dockerfile" >> "$GITHUB_OUTPUT"
+      - uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: ${{ steps.df.outputs.path }}
+          failure-threshold: error
+      - name: Build
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: docker compose $COMPOSE_FILES build "$SERVICE"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: otel-demo-check:pr-${{ matrix.service }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"

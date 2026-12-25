@@ -1,0 +1,19 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Placeholder keys that ship with the upstream demo"
+paths = [
+  '''src/flagd-ui/config/dev\.exs''',
+  '''src/flagd-ui/config/test\.exs''',
+  '''src/grafana/grafana\.ini''',
+]
+
+[[allowlists]]
+description = "Image version tags, not secrets"
+regexes = ['''^\d+\.\d+\.\d+-alpine[\d.]*$''']
+
+[[allowlists]]
+description = "Upstream demo placeholder in compose.yaml"
+regexTarget = "line"
+regexes = ['''SECRET_KEY_BASE=yYrECL4qbNwleYInGJYvVnSkwJuSQJ4ijPTx5tirGUXrbz''']

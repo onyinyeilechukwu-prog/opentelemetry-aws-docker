@@ -1,0 +1,127 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: Project.1m
+    folder: Project
+    interval: 1m
+    rules:
+      - uid: otel-shop-errors
+        title: ShopErrorsHigh
+        condition: threshold
+        data:
+          - refId: query
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: webstore-metrics
+            model:
+              expr: 'sum(rate(traces_span_metrics_calls_total{service_name="frontend", status_code="STATUS_CODE_ERROR"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="frontend"}[5m]))'
+              instant: true
+              refId: query
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: query
+              conditions:
+                - evaluator:
+                    params: [0.05]
+                    type: gt
+              refId: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: More than 5% of shop requests are failing
+        labels:
+          severity: critical
+      - uid: otel-payment-errors
+        title: PaymentErrorsHigh
+        condition: threshold
+        data:
+          - refId: query
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: webstore-metrics
+            model:
+              expr: 'sum(rate(traces_span_metrics_calls_total{service_name="payment", status_code="STATUS_CODE_ERROR"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="payment"}[5m]))'
+              instant: true
+              refId: query
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: query
+              conditions:
+                - evaluator:
+                    params: [0.1]
+                    type: gt
+              refId: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: More than 10% of payments are failing
+        labels:
+          severity: critical
+      - uid: otel-server-memory
+        title: ServerMemoryHigh
+        condition: threshold
+        data:
+          - refId: query
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: webstore-metrics
+            model:
+              expr: 'max(system_memory_utilization_ratio{state="used"})'
+              instant: true
+              refId: query
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: query
+              conditions:
+                - evaluator:
+                    params: [0.9]
+                    type: gt
+              refId: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: Server memory is above 90%
+        labels:
+          severity: warning
+      - uid: otel-server-disk
+        title: ServerDiskHigh
+        condition: threshold
+        data:
+          - refId: query
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: webstore-metrics
+            model:
+              expr: 'sum by (mountpoint) (system_filesystem_usage_bytes{state="used"}) / sum by (mountpoint) (system_filesystem_usage_bytes)'
+              instant: true
+              refId: query
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: query
+              conditions:
+                - evaluator:
+                    params: [0.85]
+                    type: gt
+              refId: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: A server disk is more than 85% full
+        labels:
+          severity: warning

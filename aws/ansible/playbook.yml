@@ -1,0 +1,134 @@
+- name: Deploy the OpenTelemetry Demo
+  hosts: all
+  become: true
+
+  vars:
+    app_dir: /opt/otel-demo
+    repo_root: "{{ (playbook_dir + '/../..') | realpath }}"
+    region: us-east-1
+    image_name: ""
+    demo_version: ""
+    postgres_password: "{{ lookup('amazon.aws.ssm_parameter', '/otel-demo/postgres-password', region=region) }}"
+    astronomy_password: "{{ lookup('amazon.aws.ssm_parameter', '/otel-demo/postgres-astronomy-password', region=region) }}"
+    compose_cmd: >-
+      docker compose --env-file .env --env-file .env.override
+      -f compose.yaml -f compose.observability.yaml -f compose.extras.yaml
+
+  tasks:
+    - name: Install Docker and the Compose plugin
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+        state: present
+        update_cache: true
+
+    - name: Install the ECR login helper
+      ansible.builtin.apt:
+        name: amazon-ecr-credential-helper
+        state: present
+      when: "'.dkr.ecr.' in image_name"
+
+    - name: Create Docker's settings folder for root
+      ansible.builtin.file:
+        path: /root/.docker
+        state: directory
+        mode: "0700"
+      when: "'.dkr.ecr.' in image_name"
+
+    - name: Let Docker log in to ECR with the server's role
+      ansible.builtin.copy:
+        dest: /root/.docker/config.json
+        content: "{{ {'credHelpers': {image_name.split('/')[0]: 'ecr-login'}} | to_nice_json }}"
+        mode: "0600"
+      when: "'.dkr.ecr.' in image_name"
+
+    - name: Start Docker now and at every boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Raise vm.max_map_count for OpenSearch
+      ansible.posix.sysctl:
+        name: vm.max_map_count
+        value: "262144"
+        state: present
+
+    - name: Pack the demo files on the laptop
+      community.general.archive:
+        path:
+          - "{{ repo_root }}/*"
+          - "{{ repo_root }}/.env*"
+        exclude_path:
+          - "{{ repo_root }}/aws"
+        dest: /tmp/otel-demo.tgz
+        format: gz
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: Create the app folder
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Copy and unpack the demo files
+      ansible.builtin.unarchive:
+        src: /tmp/otel-demo.tgz
+        dest: "{{ app_dir }}"
+
+    - name: Set the database passwords
+      ansible.builtin.lineinfile:
+        path: "{{ app_dir }}/.env.override"
+        regexp: "^{{ item.name }}="
+        line: "{{ item.name }}={{ item.value }}"
+        mode: "0600"
+      loop:
+        - { name: POSTGRES_PASSWORD, value: "{{ postgres_password }}" }
+        - { name: POSTGRES_ASTRONOMY_PASSWORD, value: "{{ astronomy_password }}" }
+      no_log: true
+
+    - name: Use the images built by the pipeline
+      ansible.builtin.lineinfile:
+        path: "{{ app_dir }}/.env.override"
+        regexp: "^{{ item.name }}="
+        line: "{{ item.name }}={{ item.value }}"
+        mode: "0600"
+      loop:
+        - { name: IMAGE_NAME, value: "{{ image_name }}" }
+        - { name: DEMO_VERSION, value: "{{ demo_version }}" }
+      when: image_name | length > 0
+
+    - name: Use the new password when the database is first created
+      ansible.builtin.replace:
+        path: "{{ app_dir }}/src/postgresql/init.sql"
+        regexp: "PASSWORD 'astronomy_password'"
+        replace: "PASSWORD '{{ astronomy_password }}'"
+      no_log: true
+
+    - name: Download the images
+      ansible.builtin.command:
+        cmd: "{{ compose_cmd }} pull --quiet"
+        chdir: "{{ app_dir }}"
+      async: 1800
+      poll: 20
+      changed_when: true
+
+    - name: Start the demo
+      ansible.builtin.command:
+        cmd: "{{ compose_cmd }} up --detach --remove-orphans"
+        chdir: "{{ app_dir }}"
+      async: 900
+      poll: 15
+      changed_when: true
+
+    - name: Wait for the shop to answer on port 8080
+      ansible.builtin.uri:
+        url: http://localhost:8080/
+        status_code: 200
+      register: shop
+      until: shop.status == 200
+      retries: 30
+      delay: 10
