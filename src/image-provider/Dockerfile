@@ -3,6 +3,8 @@
 
 FROM docker.io/nginxinc/nginx-unprivileged:1.29.3-alpine3.22-otel@sha256:208c0b691a676e6ad05fb7737852d1c307baf5903c8c4552c7ce5b60e36c40e6
 
+USER 0
+RUN apk upgrade --no-cache
 USER 101
 
 COPY src/image-provider/static/ /static/

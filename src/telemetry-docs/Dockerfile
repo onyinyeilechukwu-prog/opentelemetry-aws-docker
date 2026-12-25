@@ -42,6 +42,8 @@ RUN mv /app/docs/mkdocs.yml /app/mkdocs.yml && \
 # Stage 3: Serve with nginx (tiny!)
 FROM docker.io/nginxinc/nginx-unprivileged:1.31.2-alpine3.23-otel@sha256:1490cbf02ddba36ae75ef947b570166c805a178898ebfbc3bb889e7580820052
 
+USER 0
+RUN apk upgrade --no-cache
 USER 101
 
 COPY --from=site-builder /app/site /static
