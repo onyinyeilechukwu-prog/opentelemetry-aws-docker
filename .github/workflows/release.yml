@@ -89,7 +89,7 @@ jobs:
       contents: read
       id-token: write
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix:
         service: ${{ fromJSON(needs.prepare.outputs.build) }}
     steps:
