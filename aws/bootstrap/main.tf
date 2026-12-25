@@ -54,8 +54,8 @@ resource "aws_iam_role" "terraform_ci" {
           StringEquals = {
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
             "token.actions.githubusercontent.com:sub" = [
-              "repo:onyinyeilechukwu-prog/opentelemetry-demo:pull_request",
-              "repo:onyinyeilechukwu-prog/opentelemetry-demo:environment:infra"
+              "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:pull_request",
+              "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:environment:infra"
             ]
           }
         }
@@ -83,7 +83,7 @@ resource "aws_iam_role" "image_push" {
         Condition = {
           StringEquals = {
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-            "token.actions.githubusercontent.com:sub" = "repo:onyinyeilechukwu-prog/opentelemetry-demo:ref:refs/heads/main"
+            "token.actions.githubusercontent.com:sub" = "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:ref:refs/heads/main"
           }
         }
       }
@@ -138,7 +138,7 @@ resource "aws_iam_role" "app_deploy" {
         Condition = {
           StringEquals = {
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-            "token.actions.githubusercontent.com:sub" = "repo:onyinyeilechukwu-prog/opentelemetry-demo:environment:production"
+            "token.actions.githubusercontent.com:sub" = "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:environment:production"
           }
         }
       }
