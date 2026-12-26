@@ -55,7 +55,9 @@ resource "aws_iam_role" "terraform_ci" {
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
             "token.actions.githubusercontent.com:sub" = [
               "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:pull_request",
-              "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:environment:infra"
+              "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:environment:infra",
+              "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-kubernetes@1512415740:pull_request",
+              "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-kubernetes@1512415740:environment:infra"
             ]
           }
         }
@@ -83,7 +85,10 @@ resource "aws_iam_role" "image_push" {
         Condition = {
           StringEquals = {
             "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-            "token.actions.githubusercontent.com:sub" = "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:ref:refs/heads/main"
+            "token.actions.githubusercontent.com:sub" = [
+              "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-docker@1508344001:ref:refs/heads/main",
+              "repo:onyinyeilechukwu-prog@272174174/opentelemetry-aws-kubernetes@1512415740:ref:refs/heads/main"
+            ]
           }
         }
       }
